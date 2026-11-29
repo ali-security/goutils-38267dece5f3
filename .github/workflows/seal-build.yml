@@ -1,0 +1,70 @@
+name: seal-build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.21"
+          cache: false
+
+      - name: Compile the package
+        working-directory: src
+        env:
+          GO111MODULE: "off"
+        run: |
+          mkdir -p "$HOME/go/src/github.com/Masterminds"
+          cp -r "$GITHUB_WORKSPACE/src" "$HOME/go/src/github.com/Masterminds/goutils"
+          cd "$HOME/go/src/github.com/Masterminds/goutils"
+          GOPATH="$HOME/go" go build ./...
+
+      - name: Pack the module zip
+        run: |
+          # Module tree without the Seal-added .github/ (upstream ships none at
+          # v1.1.0, so it is not part of the public zip).
+          mkdir -p "$RUNNER_TEMP/modsrc" "$RUNNER_TEMP/helper" out
+          cp -a src/. "$RUNNER_TEMP/modsrc/"
+          rm -rf "$RUNNER_TEMP/modsrc/.git" "$RUNNER_TEMP/modsrc/.github"
+          cd "$RUNNER_TEMP/helper"
+          cat > main.go <<'EOF'
+          package main
+
+          import (
+          	"log"
+          	"os"
+
+          	"golang.org/x/mod/module"
+          	"golang.org/x/mod/zip"
+          )
+
+          func main() {
+          	m := module.Version{Path: os.Args[1], Version: os.Args[2]}
+          	f, err := os.Create(os.Args[4])
+          	if err != nil {
+          		log.Fatal(err)
+          	}
+          	defer f.Close()
+          	if err := zip.CreateFromDir(f, m, os.Args[3]); err != nil {
+          		log.Fatal(err)
+          	}
+          	log.Printf("created module zip: %s", os.Args[4])
+          }
+          EOF
+          go mod init example.com/helper
+          go get golang.org/x/mod@v0.14.0
+          go run . github.com/Masterminds/goutils v1.1.0 "$RUNNER_TEMP/modsrc" "$GITHUB_WORKSPACE/out/v1.1.0.zip"
+          unzip -l "$GITHUB_WORKSPACE/out/v1.1.0.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: module-zip
+          path: out/v1.1.0.zip
